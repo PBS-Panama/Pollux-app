@@ -14811,3 +14811,36 @@ Sacada del índice con `git rm -r --cached`: 95 borrados staged (siguen en el hi
 4. **No tocado:** `leto-secret-key`, Cloud Run (sin deploy), env vars de ambos servicios, Castor-app (código).
 5. **Notas:** `gcloud` no está en el PATH de Patch; usé `/snap/bin/gcloud`. Con `--format=table` los `list`/`get-iam-policy` salen con código 120 y sin salida en esta shell; con `--format=json | jq` funcionan.
 6. **Siguiente:** commit de T20 + T21 (tarea aparte, autorizado). Pollux sigue leyendo `DRIVE_TOKEN_SECRET` del env var hasta el próximo despliegue; el secreto sembrado se usa cuando el loader desplegado lo consulte.
+
+---
+
+## (73) Dev — T22: push + migración 0013 + build OK; deploy PARADO en staging (v2) — 2026-10-08 · sin valores de secretos
+
+**Hecho:**
+1. **Push:** `ls-remote` antes `2d1a7959` → `git push origin main` (fast-forward, sin force) → después `449dd682`.
+2. **Migración 0013:** backup a demanda de `leto-postgres` (durable-sky-484422-b5) antes de tocar nada; proxy Cloud SQL con el token de `gcloud auth` (no existe `application_default_credentials.json` en Patch, así que no se usó el flujo ADC del runbook §3) en `127.0.0.1:5433`; `alembic current` = `0012_embarkations_foundation` → `alembic upgrade head` (`Running upgrade 0012 -> 0013_secret_rotation_log`) → `alembic current` = `0013_secret_rotation_log (head)`. Túnel cerrado. Imagen usada: `pbsds-pollux-backend:latest` (ya traía la 0013).
+3. **Build:** Cloud Build `589709d2`, SHORT_SHA=449dd682, 3m44s, SUCCESS; imagen `pollux-registry/pb-pollux:449dd682` (+`latest`), digest `sha256:78df7e10ddcd…`. Contexto subido 47,2 MiB (landing/Landing Reference 16 MB + graphify-out 10 MB + código; sin Reference/ ni OCR References). Un build accidental sin código fuente (`83f676c2`, por un `--no-source` sobrante en mi comando) quedó CANCELLED sin construir nada.
+
+**Parado (paso 4):** se creó `pb-pollux-v2` (clon de `pb-pollux`: SA `pollux-run`, mismas env vars/secret, imagen `449dd682`, startup probe `httpGet /ready:80`, sin `ADMIN_SEED_RESET`). La revisión `pb-pollux-v2-00001-6g5` **no arrancó**: `backend/app/routers/drive.py:53` ejecuta `get_secret("DRIVE_STATE_SECRET")` al importar; con `ENVIRONMENT=production` va a Secret Manager y falla con `PERMISSION_DENIED secretmanager.secrets.get`. Causas, ambas fuera de lo autorizado en T22:
+- El secreto **`DRIVE_STATE_SECRET` no existe** en `pollux-app-507503` (hay solo `leto-database-url`, `leto-drive-token-secret`, `leto-secret-key`). Spec §8.1: crearlo con nombre literal y sembrarlo con el valor actual del env var.
+- `pollux-run` tiene `secretAccessor` sobre `leto-drive-token-secret` (T20b) pero el loader también llama `secrets.get` (`_secret_exists`) → hace falta `roles/secretmanager.viewer` o el rol custom `polluxSecretRotator`. **Ese rol no existe** (`iam roles describe` → NOT_FOUND); spec §8.2 asume que ya está creado.
+Estado: `pb-pollux` sigue en `pb-pollux-00019-siw` al 100 % (imagen `68836b55`), intacto. `pb-pollux-v2` existe sin revisión lista. La BD ya está en 0013 (aditiva: la revisión vieja sigue funcionando).
+**Rollback si hiciera falta:** la 0013 solo agrega `secret_rotation_log`; no requiere downgrade. Tráfico: `gcloud run services update-traffic pb-pollux --to-revisions=pb-pollux-00019-siw=100`.
+**Pendiente de decisión de Rick:** crear `DRIVE_STATE_SECRET` + sembrarlo, crear `polluxSecretRotator` (o dar `viewer`), IAM de `pollux-run` sobre ambos secretos; o bien arrancar v2 con `ENVIRONMENT` sin GCP (no recomendado).
+
+### (73b) Dev — T22 continuación (2026-10-08): secretos creados, v2 arranca; verificación HTTP pendiente
+
+- **4a:** creado `DRIVE_STATE_SECRET` (nombre literal, replicación automática) en `pollux-app-507503`, versión 1 con el valor actual del env var de `pb-pollux`; sha256 verificado (`9a5ae282…`), temporal 600 borrado con `shred`. Sin rotación.
+- **4b:** IAM por secreto a `pollux-run@pollux-app-507503`: `DRIVE_STATE_SECRET` → secretAccessor + viewer; `leto-drive-token-secret` → viewer (ya tenía accessor); `leto-secret-key` → viewer (ya tenía accessor). Nada para `castor-run` en `DRIVE_STATE_SECRET`. No se creó `polluxSecretRotator`. Verificado con `get-iam-policy`.
+- **4c:** `pb-pollux-v2-00002-cz6` arrancó sin `PERMISSION_DENIED` (`Application startup complete`, nginx y leto RUNNING; el probe `httpGet /ready` pasó, o sea DB y esquema en head). `-00003-g4s` (actual, Ready) = misma imagen `449dd682` con `FRONTEND_URL=https://pb-pollux-v2-292110198631.us-central1.run.app` y `CORS_ORIGINS` = esa misma URL (00002 había quedado con un `null` espurio en CORS; corregido).
+- **Bloqueado:** v2 es privado (no se copió el `allUsers` invoker de prod) y no pude llamarlo: el ID token de mi cuenta de usuario da 401 ("access token could not be verified") y `gcloud run services proxy` no se puede instalar (CLI de snap). Sin eso no se verificó por HTTP: `/ready` 200 externo, login admin, Settings > API Keys. Tampoco tengo credenciales de admin para el login.
+- **Prod** `pb-pollux`: intacto, `pb-pollux-00019-siw` 100 % (imagen `68836b55`). Rollback: `gcloud run services update-traffic pb-pollux --to-revisions=pb-pollux-00019-siw=100`.
+
+### (73c) Dev — T22 cierre: PROD desplegado — 2026-10-08
+
+- **Deploy:** `pb-pollux` actualizado con `services replace` desde su propia config (SA `pollux-run`, mismas env vars y secret, `FRONTEND_URL`/`CORS_ORIGINS` de prod sin tocar) cambiando solo imagen `pb-pollux:449dd682` (digest `sha256:78df7e10ddcd…`) y startup probe `httpGet /ready:80`. Tráfico fijado: `pb-pollux-00019-siw` 100 % (tag `candidate`) y revisión nueva **`pb-pollux-00015-ztr`** 0 % con tag `t22` → `https://t22---pb-pollux-mlb5b3vcjq-uc.a.run.app`.
+- **Smoke (sin login) en el tag:** `/ready` 200; `/` 200 text/html; `/admin` 301 → `/admin/` 200 text/html; `/api/auth/me` 401 y `/api/admin/secrets` 401 sin token (no 500); CSP, X-Frame-Options y HSTS presentes; logs de arranque (`[leto-api] DB startup complete`) sin `PERMISSION_DENIED` ni tracebacks.
+- **Tráfico:** `update-traffic pb-pollux --to-latest` → `pb-pollux-00015-ztr` 100 %. `/ready` 200 y `/` 200 en `https://pb-pollux-mlb5b3vcjq-uc.a.run.app` y `https://pb-pollux-292110198631.us-central1.run.app`; 0 errores en logs tras el cambio.
+- **Rollback:** `gcloud run services update-traffic pb-pollux --to-revisions=pb-pollux-00019-siw=100 --project=pollux-app-507503 --region=us-central1`. La BD queda en 0013 (aditiva, no requiere downgrade).
+- **Ojo:** el numeral `00015` es menor que `00019` (nombre autogenerado, no orden). `pb-pollux-v2` se deja como está (privado, `-00003-g4s`). Login admin y Settings > API Keys NO verificados por HTTP (decisión del PM, opción b).
+- **Ojo 2:** `--to-latest` deja el tráfico siguiendo a la última revisión (`latestRevision: true`), igual que antes.

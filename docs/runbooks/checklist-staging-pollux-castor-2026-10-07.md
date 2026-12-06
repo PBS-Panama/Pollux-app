@@ -20,7 +20,7 @@
 | A1 | **Mismo nombre en los dos lados:** Castor lee `leto-drive-token-secret` (alias `SECRET_ID_OVERRIDES`) y Pollux lee el literal `DRIVE_TOKEN_SECRET`, que no existe. Se arregla con **T20**: Pollux adopta el mismo alias. | ⬜ T20 en curso |
 | A2 | Sembrar `leto-drive-token-secret` con el valor **actual** de `DRIVE_TOKEN_SECRET` de `pb-pollux`, copiado tal cual y sin generar uno nuevo; si no, los tokens de Drive guardados ya no se pueden descifrar. Primero comprobar que `pb-castor` tenga el mismo valor (comparar hashes, nunca imprimirlo). [C-6] | ⬜ autorizado (14:38), lo ejecuta el developer después de T20 |
 | A3 | IAM sobre `leto-drive-token-secret`: `castor-run` con `secretAccessor` + `viewer`, `pollux-run` con `secretAccessor`. Por secreto, nunca a nivel de proyecto. [C-6] | ⬜ igual que A2 |
-| A4 | `DRIVE_STATE_SECRET` de Pollux: propio y no compartido. Sigue como env var, sin crearlo en Secret Manager hasta que llegue la fase de rotación. | ✅ decisión del PM: diferido |
+| A4 | `DRIVE_STATE_SECRET` de Pollux: propio y no compartido. **Corregido 08-oct:** en producción el loader lee siempre Secret Manager (spec §8.3) y `pb-pollux-v2` no arrancaba sin él. Se crea con el nombre literal, sembrado con el valor actual de la env var, y `pollux-run` recibe `secretAccessor` + `viewer`. `pollux-run` también necesita `viewer` sobre `leto-drive-token-secret` y `leto-secret-key`. | ⬜ en T22 |
 | A5 | Después de A2 y A3, avisar a Castor que reintente el login con clave y Drive. [C-12, C-13] | ⬜ |
 
 ## B. Base de datos compartida (`leto-postgres`)

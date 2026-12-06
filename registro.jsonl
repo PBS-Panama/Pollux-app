@@ -1,0 +1,1 @@
+{"fecha":"2026-10-05","proyecto":"pollux","tipo":"restructuracion","descripcion":"Movido de pbsds-pollux-app (monorepo pb-website) a carpeta plana Pollux-app, regla 82. Preservadas variables de entorno, graphify-out y cambios sin commit del backend. Excluidos node_modules/venv/pycache. Git ahora es el repo dedicado PBS-Panama Pollux-app.","autor":"dandy","estado":"hecho"}
